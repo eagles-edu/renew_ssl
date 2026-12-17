@@ -11,3 +11,4 @@ ltd.eagles.vn          "ec-256"   <www.ltd.eagles.vn>           LetsEncrypt.org
 
 NEW**** NOT YET ISSUED
 eagles.io.vn           "ec-256"   <www.eagles.io.vn>            LetsEncrypt.org
+staged.eagles.edu.vn   "ec-256"   <www.staged.eagles.edu.vn>    LetsEncrypt.org

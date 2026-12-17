@@ -109,7 +109,8 @@ promote_issued_domains() {
   for domain in "${!candidates[@]}"; do
     [ "${candidates[$domain]}" = "new" ] || continue
     cert_file="$TMP_DIR/${domain}.classification.pem"
-    if fetch_certificate "$domain" "$cert_file"; then
+    if fetch_certificate "$domain" "$cert_file" \
+      && certificate_covers_domain "$cert_file" "$domain"; then
       candidates["$domain"]="current"
     fi
   done
@@ -132,8 +133,9 @@ format_expiry() {
 
 certificate_covers_domain() {
   local cert_file="$1" domain="$2"
-  openssl x509 -in "$cert_file" -noout -text 2>/dev/null \
-    | grep -Eq "DNS:${domain}([,[:space:]]|$)"
+  local result
+  result="$(openssl x509 -in "$cert_file" -noout -checkhost "$domain" 2>/dev/null)" || return 1
+  [[ "$result" == *"does match certificate"* && "$result" != *"does NOT match certificate"* ]]
 }
 
 escape_markdown() {
@@ -187,9 +189,25 @@ certificate_row() {
   local expiry issuer ca sans key_type status
   local san_output
 
+  if [[ "$domain" == *.internal ]]; then
+    printf '| `%s` | `%s` | — | — | — | INTERNAL ONLY |\n' \
+      "$domain" "$domain"
+    return 0
+  fi
+
   if ! fetch_certificate "$domain" "$cert_file"; then
-    printf '| `%s` | `%s` | ec-256 | — | — | Not publicly issued/reachable |\n' \
-      "$domain" "www.${domain}"
+    local public_addresses
+    public_addresses="$({
+      dig +time=3 +tries=1 +short A "$domain" 2>/dev/null || true
+      dig +time=3 +tries=1 +short AAAA "$domain" 2>/dev/null || true
+    })"
+    if [ -z "$public_addresses" ]; then
+      status="NO PUBLIC DNS"
+    else
+      status="HTTPS CERTIFICATE UNAVAILABLE"
+    fi
+    printf '| `%s` | `%s` | — | — | — | %s |\n' \
+      "$domain" "www.${domain}" "$status"
     return 0
   fi
 

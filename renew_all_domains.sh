@@ -290,21 +290,54 @@ main() {
   parse_args "$@"
   [ -r "$INVENTORY_PATH" ] || die "Inventory file is not readable: $INVENTORY_PATH"
 
-  local records domain inventory_mode inventory_expiry inventory_status selected_mode position=0 count=0 failed=0
+  local records domain inventory_mode inventory_expiry inventory_status selected_mode position=0 count=0 failed=0 parsed_count=0 earliest_expiry_epoch="" expiry_epoch next_group_cutoff next_group_count=0 renewal_window_start
   local due_records=()
+  local upcoming_records=()
   while IFS= read -r inventory_mode_record; do
     [ -n "$inventory_mode_record" ] || continue
+    parsed_count=$((parsed_count + 1))
     IFS=$'\t' read -r domain inventory_mode inventory_expiry inventory_status <<<"$inventory_mode_record"
     if is_due_for_renewal "$inventory_mode" "$inventory_expiry" "$inventory_status"; then
       due_records+=("$inventory_mode_record")
+    elif [ "$inventory_mode" = "renew" ]; then
+      expiry_epoch="$(date -d "$inventory_expiry" +%s 2>/dev/null || true)"
+      if [ -n "$expiry_epoch" ]; then
+        upcoming_records+=("$inventory_mode_record")
+        if [ -z "$earliest_expiry_epoch" ] || [ "$expiry_epoch" -lt "$earliest_expiry_epoch" ]; then
+          earliest_expiry_epoch="$expiry_epoch"
+        fi
+      fi
     fi
   done < <(parse_inventory)
+  [ "$parsed_count" -gt 0 ] || die "No supported domain rows found in inventory: $INVENTORY_PATH"
   if [ "${#due_records[@]}" -gt 0 ]; then
     mapfile -t records < <(printf '%s\n' "${due_records[@]}" | sort_records_by_group)
   else
     records=()
   fi
-  [ "${#records[@]}" -gt 0 ] || die "No domain rows found in inventory: $INVENTORY_PATH"
+  if [ "${#records[@]}" -eq 0 ]; then
+    if [ "$DUE_ONLY" = "yes" ]; then
+      printf 'UP TO DATE: no domains are due for renewal within the next 10 days.\n'
+      if [ -n "$earliest_expiry_epoch" ]; then
+        next_group_cutoff=$((earliest_expiry_epoch + 10 * 24 * 60 * 60))
+        printf 'NEXT RENEWAL GROUP: domains whose certificates expire within 10 days of the earliest upcoming expiry.\n'
+        printf '%-32s %-24s %s\n' 'DOMAIN' 'ENTERS RENEWAL WINDOW' 'EXPIRES'
+        while IFS=$'\t' read -r domain inventory_mode inventory_expiry inventory_status; do
+          expiry_epoch="$(date -d "$inventory_expiry" +%s 2>/dev/null || true)"
+          [ -n "$expiry_epoch" ] && [ "$expiry_epoch" -le "$next_group_cutoff" ] || continue
+          renewal_window_start="$(TZ=Asia/Ho_Chi_Minh date -d "@$((expiry_epoch - 10 * 24 * 60 * 60))" '+%Y-%m-%d')"
+          printf '%-32s %-24s %s\n' "$domain" "$renewal_window_start" "$inventory_expiry"
+          next_group_count=$((next_group_count + 1))
+        done < <(printf '%s\n' "${upcoming_records[@]}" | sort -f -t $'\t' -k3,3 -k1,1)
+        [ "$next_group_count" -gt 0 ] || printf 'No upcoming expiry dates could be grouped.\n'
+      else
+        printf 'No upcoming certificate expiry dates are available in the inventory.\n'
+      fi
+      printf 'Use --all-current --dry-run to review every CURRENT domain.\n'
+      exit 0
+    fi
+    die "No domains are eligible for the selected inventory mode."
+  fi
 
   if [ -n "$DOMAIN_FILTER" ]; then
     local filtered_records=()
